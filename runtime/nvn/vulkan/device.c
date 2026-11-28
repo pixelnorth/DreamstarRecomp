@@ -1947,8 +1947,12 @@ static int ip_mids(TexBackend *b, uint64_t frame) {  // (the in-betweens shown)
     ip_skip_own = false;
     if (game_is_kirby()) {
         // (6% under the display's rate at most: on a 165 Hz display (RTX 5070 Ti, Windows 11) FIFO held the game at
-        // 58.5 fps with 165 images a second, 58.9 with 162, 59.7-60 with 155)
-        double rate = fmin(g_settings.fps_max > 60 ? g_settings.fps_max : hz, hz * 0.94), step = 60.0 / rate;
+        // 58.5 fps with 165 images a second, 58.9 with 162, 59.7-60 with 155: frames of 2 and 3 images, 3 refreshes
+        // longer than a game frame). A whole multiple of 60 (120, 180, 240 Hz, or 119.88...) gets its full rate: each
+        // frame the same number of refreshes, its own image and evenly spaced in-betweens. At 94% a 120 Hz display got
+        // 112.8 images a second - 105-113 fps, a repeated image every 16 refreshes: judder that read as ghosting.
+        double whole = lround(hz / 60.0), cap = whole >= 2 && fabs(hz / 60.0 - whole) < 0.02 ? hz : hz * 0.94;
+        double rate = fmin(g_settings.fps_max > 60 ? g_settings.fps_max : hz, cap), step = 60.0 / rate;
         static double next = 1;  // (the next grid point, in game frames after the previous frame's)
         if (next > 1 + step || next <= 0) next = 1;  // (a rate change)
         mids = 0;
@@ -1981,6 +1985,16 @@ static int ip_mids(TexBackend *b, uint64_t frame) {  // (the in-betweens shown)
         for (int m = 1; m <= allowed; m++) {
             if (!interp_prepare(ts[m - 1])) break;
             renderer_interp_replay();
+            {   // LARECOMP_SHOT_MIDS=<from>:<count> (tests): the in-betweens of those frames -> build/frames/mid_N_m.png
+                static long from = -1, count;
+                if (from < 0) { const char *e = getenv("LARECOMP_SHOT_MIDS"); from = e ? atol(e) : 0; count = e && strchr(e, ':') ? atol(strchr(e, ':') + 1) : 1; }
+                if (from && (long)frame >= from && (long)frame < from + count) {
+                    char path[256];
+                    mkdir("build/frames", 0755);
+                    snprintf(path, sizeof path, "build/frames/mid_%05llu_%d.png", (unsigned long long)frame, m);
+                    renderer_save_texture_tex(b, path);
+                }
+            }
             ip_present_mid(b);
             made++;
         }

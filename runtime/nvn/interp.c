@@ -830,6 +830,9 @@ bool interp_frame_end(bool log_next) {
             for (; q < nf; q++) {
                 if (!blendable(a[q], b[q])) continue;
                 float d = fabsf(b[q] - a[q]);
+                // (whole numbers are switches or counters, never a camera's move - interp_prepare's whole-number
+                // rule: Kirby's shared pass block counts 16 -> 32 -> 48 in one element, and each change cut the frame)
+                if (d >= 1.0f && a[q] == rintf(a[q]) && b[q] == rintf(b[q])) continue;
                 if (d > maxd) maxd = d;
                 if (!far && d > cut + 0.05f * fmaxf(fabsf(a[q]), fabsf(b[q]))) far = true, jq = q + 1;
             }
@@ -852,9 +855,17 @@ bool interp_frame_end(bool log_next) {
                 static int nlog;  // LARECOMP_INTERP_LOG_JUMPS=<frame>: log jumping buffers from that frame on
                 static long from = -1;
                 if (from < 0) from = getenv("LARECOMP_INTERP_LOG_JUMPS") ? atol(getenv("LARECOMP_INTERP_LOG_JUMPS")) : 0;
-                if (from && (long)s_frame_no >= from && nlog++ < 3000)
-                    LOG("[interp-jump] f%llu draw %u stage %d slot %d size %u elem %u: %g -> %g\n", (unsigned long long)s_frame_no,
-                        j, cc->stage, cc->slot, cc->size, q - 1, a[q - 1], b[q - 1]);
+                if (from && (long)s_frame_no >= from && nlog++ < 3000) {
+                    uint32_t sharing = 0;  // (draws of the frame reading the same guest address: a shared block if many)
+                    for (uint32_t z = 0; z < cur->ndraws; z++)
+                        for (uint32_t y = 0; y < cur->draws[z].ncb; y++) {
+                            CbRec *o = &cur->cbs[cur->draws[z].first_cb + y];
+                            if (o->addr == cc->addr && o->stage == cc->stage && o->slot == cc->slot) { sharing++; break; }
+                        }
+                    LOG("[interp-jump] f%llu draw %u key %016llx stage %d slot %d size %u addr %llx (%u draws) elem %u: %g -> %g\n",
+                        (unsigned long long)s_frame_no, j, (unsigned long long)d->key, cc->stage, cc->slot, cc->size,
+                        (unsigned long long)cc->addr, sharing, q - 1, a[q - 1], b[q - 1]);
+                }
                 cuts++;
             }
             cc->prev_off = pc->off;
@@ -910,7 +921,20 @@ bool interp_frame_end(bool log_next) {
                 bool light = d->depth_only || cc->stage == 1;
                 if (light) { for (; k < nl; k++) if (lcls[k].slot == cc->slot && lcls[k].size == cc->size) break; light = k < nl; }
                 if (light) { if (lcls[k].snap && !cc->snap) cc->snap = 1, s_class_snaps++; }
-                else if (cc->snap) camera_jump = true;
+                else if (cc->snap && !camera_jump) {
+                    // Shared means shared: Kirby keeps per-object data in slot 0 too (256-byte blocks read by one or
+                    // two draws, each at its own address - a sprite's or an effect's), and one of those snapping cut
+                    // the whole frame: 14-23 frames in 120 with no in-between while Kirby ran and jumped (108-113
+                    // images a second, the cadence flipping between 60 and 120: judder, ghosting). A block that
+                    // few draws read snaps on its own, like any object's.
+                    uint32_t readers = 0;
+                    for (uint32_t z = 0; z < cur->ndraws && readers < 4; z++)
+                        for (uint32_t y = 0; y < cur->draws[z].ncb; y++) {
+                            CbRec *o = &cur->cbs[cur->draws[z].first_cb + y];
+                            if (o->addr == cc->addr && o->stage == cc->stage && o->slot == cc->slot) { readers++; break; }
+                        }
+                    camera_jump = !cc->addr || readers >= 4;
+                }
             }
         }
         if (camera_jump) { log_cut(6, NULL); return false; }

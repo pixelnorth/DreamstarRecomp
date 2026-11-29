@@ -43,6 +43,7 @@
 //                       written by the build worker before the state's release store
 #include "record.h"
 
+#include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -607,11 +608,71 @@ void rec_QueueSubmit2(const VkSubmitInfo2 *si, uint64_t seq) {
     ENQ_END();
 }
 
-typedef struct { VkSemaphore wait; VkSwapchainKHR swapchain; uint32_t image; } PresentArgs;
+// LARECOMP_PRESENT_TIMES=1 (tests; device.c enables VK_KHR_present_id / present_wait): each present gets an id, and a
+// thread waits for each in turn - the time it returns is when that image reached the display. Every 2 s a
+// "[present-times]" line: how long images stayed on screen, in refresh periods - an even cadence at 120 fps on a 120 Hz
+// display is all 1s; a repeated image (judder) shows as 2s.
+bool g_vk_present_times;
+static _Atomic uint64_t pt_issued;  // the last present id given
+static VkSwapchainKHR _Atomic pt_swapchain;
+static void *present_times_thread(void *u) {
+    (void)u;
+    PFN_vkWaitForPresentKHR wait = (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(g_vk.dev, "vkWaitForPresentKHR");
+    if (!wait) return NULL;
+    uint64_t id = 1, last = 0, t_log = 0, hist[6] = {0}, n = 0;
+    double sum = 0, sum2 = 0;
+    for (;;) {
+        if (atomic_load(&pt_issued) < id) { struct timespec ts = {0, 500000}; nanosleep(&ts, NULL); continue; }
+        VkResult r = wait(g_vk.dev, atomic_load(&pt_swapchain), id, 200000000ull);
+        uint64_t now = NOW();
+        if (r != VK_SUCCESS) { id = atomic_load(&pt_issued) + 1, last = 0; continue; }  // (a new swapchain, a timeout)
+        id++;
+        extern double vk_display_hz(void);
+        double hz = vk_display_hz(), per = 1e9 / hz;
+        if (last) {
+            double d = (double)(now - last), k = d / per;
+            int b = (int)(k + 0.5);
+            hist[b < 0 ? 0 : b > 5 ? 5 : b]++, n++, sum += d / 1e6, sum2 += d / 1e6 * d / 1e6;
+        }
+        last = now;
+        if (!t_log) t_log = now;
+        if (now - t_log > 2000000000ull && n) {
+            double m = sum / n;
+            LOG("[present-times] %.1f images/s on %.1f Hz: on screen 0 periods %llu, 1 %llu, 2 %llu, 3 %llu, 4+ %llu | %.2f ms "
+                "+- %.2f\n", n / ((now - t_log) / 1e9), hz, (unsigned long long)hist[0], (unsigned long long)hist[1],
+                (unsigned long long)hist[2], (unsigned long long)hist[3], (unsigned long long)(hist[4] + hist[5]), m,
+                sqrt(fmax(0, sum2 / n - m * m)));
+            memset(hist, 0, sizeof hist), n = 0, sum = sum2 = 0, t_log = now;
+        }
+    }
+    return NULL;
+}
+
+// Frame Generation's spacing (device.c ip_space): the time the next present may go out, 0 none. Waited for here, on
+// the recorder thread: on the render thread, a frame of three images slept two refreshes before the game's next
+// frame could be queued, and at 135-165 images a second (2-3 a frame) the game fell to 53 fps.
+uint64_t g_rec_present_not_before;
+typedef struct { VkSemaphore wait; VkSwapchainKHR swapchain; uint32_t image; uint64_t not_before; } PresentArgs;
 static void present_run(const void *p) {
     const PresentArgs *a = p;
+    if (a->not_before) {
+        uint64_t now = NOW();
+        if (now < a->not_before && a->not_before - now < 50000000ull) {
+            extern void SDL_DelayPrecise(uint64_t ns);
+            SDL_DelayPrecise(a->not_before - now);
+        }
+    }
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &a->wait,
                            .swapchainCount = 1, .pSwapchains = &a->swapchain, .pImageIndices = &a->image};
+    uint64_t pt_id = 0;
+    VkPresentIdKHR pid = {.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &pt_id};
+    if (g_vk_present_times) {
+        static bool started;
+        if (!started) { started = true; pthread_t t; pthread_create(&t, NULL, present_times_thread, NULL); }
+        if (atomic_load(&pt_swapchain) != a->swapchain) atomic_store(&pt_swapchain, a->swapchain), atomic_store(&pt_issued, 0);
+        pt_id = atomic_load(&pt_issued) + 1;
+        pi.pNext = &pid;
+    }
     uint64_t t0 = NOW();
     rq_watch("vkQueuePresentKHR", a->image);
     VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
@@ -635,6 +696,7 @@ static void present_run(const void *p) {
         if (n++ < 10) LOG("[vk] present failed: %d\n", r);
         if (r == VK_ERROR_DEVICE_LOST) { vk_device_fault_report(); FATAL("vkQueuePresentKHR: device lost\n"); }
     }
+    if (pt_id) atomic_store(&pt_issued, pt_id);
     atomic_fetch_add_explicit(&presents_done, 1, memory_order_release);
     if (on > 0) {
         pthread_mutex_lock(&mu);
@@ -643,7 +705,8 @@ static void present_run(const void *p) {
     }
 }
 void rec_QueuePresentKHR(VkSemaphore wait, VkSwapchainKHR swapchain, uint32_t image) {
-    PresentArgs a = {wait, swapchain, image};
+    PresentArgs a = {wait, swapchain, image, g_rec_present_not_before};
+    g_rec_present_not_before = 0;
     presents_queued++;
     if (on <= 0) {  // (the wait is this thread's: idle for the pacer, as before)
         uint64_t t0 = NOW();

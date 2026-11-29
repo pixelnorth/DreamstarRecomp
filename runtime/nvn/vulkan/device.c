@@ -654,7 +654,7 @@ static void create_device(void) {
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne, sizeof *ep);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
-    const char *ext[20];
+    const char *ext[32];
     uint32_t n_ext = 0;
     ext[n_ext++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     g_vk.custom_border = has_ext(ep, ne, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
@@ -968,6 +968,16 @@ static void create_device(void) {
         ext[n_ext++] = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
         g_shader_stats = true;
         LOG("[vk] shader statistics on (LARECOMP_VK_SHADER_STATS): one [stats] line per pipeline stage, pipelines not cached\n");
+    }
+    // LARECOMP_PRESENT_TIMES=1 (tests): when each image really reached the display (record.c present_times)
+    extern bool g_vk_present_times;
+    VkPhysicalDevicePresentIdFeaturesKHR en_pid = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR, .presentId = VK_TRUE};
+    VkPhysicalDevicePresentWaitFeaturesKHR en_pw = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, .presentWait = VK_TRUE};
+    if (getenv("LARECOMP_PRESENT_TIMES") && has_ext(ep, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+        has_ext(ep, ne, VK_KHR_PRESENT_WAIT_EXTENSION_NAME)) {
+        ext[n_ext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME, ext[n_ext++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
+        en_pid.pNext = f.pNext, en_pw.pNext = &en_pid, f.pNext = &en_pw;
+        g_vk_present_times = true;
     }
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = g_vk.qfam,
@@ -1825,16 +1835,29 @@ static uint64_t ip_last_present;
 enum { IP_NOT_ALLOWED, IP_LOCKED, IP_NO_HOLD, IP_NOT_PREPARED, IP_CAPPED, IP_NO_BLEND, IP_NO_GPU, IP_NREASONS };
 static uint64_t ip_presents, ip_gaps, ip_overslept, ip_not_made[IP_NREASONS];
 static double ip_gap_max;
+// (ip_mids) the rate is a whole multiple of 60 Hz on such a display: the spacing waits here, on the render thread - each
+// frame fits its refreshes exactly (a 120 Hz display: 240 of 240 images one refresh each); at other rates the recorder
+// thread waits (record.c present_run)
+static bool ip_whole;
 static void ip_space(void) {
     static int on = -1;
     if (on < 0) on = !getenv("LARECOMP_INTERP_SPACING") || atoi(getenv("LARECOMP_INTERP_SPACING"));
     uint64_t now = plat_now_ns();
     if (on && ip_hz > 0 && ip_last_present) {
+        // (the wait is the recorder thread's, record.c present_run: this thread goes on to the game's next frame;
+        // `now` is the time the present goes out, for the spacing and the stats)
         uint64_t target = ip_last_present + (uint64_t)(0.97e9 / ip_hz);
-        if (now < target && target - now < 50000000ull) {
+        if (now < target && target - now < 50000000ull && ip_whole) {  // (see ip_whole)
             WAITING(SDL_DelayPrecise(target - now));
             now = plat_now_ns();
             ip_overslept += now > target && now - target > 0.5e9 / ip_hz;
+        } else if (now < target && target - now < 50000000ull) {
+            // (one refresh ahead at most: unthrottled, the schedule ran ahead, the recorder held the window's images
+            // and acquiring the next one blocked 30-45 ms - the game held at 30)
+            uint64_t ahead = (uint64_t)(1e9 / ip_hz);
+            if (target - now > ahead) WAITING(SDL_DelayPrecise(target - now - ahead));
+            extern uint64_t g_rec_present_not_before;
+            g_rec_present_not_before = now = target;
         }
     }
     if (ip_hz > 0 && ip_last_present && now > ip_last_present) {
@@ -1874,6 +1897,11 @@ static void ip_present_mid(TexBackend *b) {  // an in-between in b (the game's i
         vk_frame_end(NULL);
     }
     vk_ip_mid = false;
+}
+double vk_display_hz(void) {  // (the window's display, SDL: record.c present_times)
+    SDL_DisplayID did = SDL_GetDisplayForWindow(window);
+    const SDL_DisplayMode *dm = did ? SDL_GetCurrentDisplayMode(did) : NULL;
+    return dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60;
 }
 static int ip_mids(TexBackend *b, uint64_t frame) {  // (the in-betweens shown)
     static uint64_t prev_ns;
@@ -1951,8 +1979,15 @@ static int ip_mids(TexBackend *b, uint64_t frame) {  // (the in-betweens shown)
         // longer than a game frame). A whole multiple of 60 (120, 180, 240 Hz, or 119.88...) gets its full rate: each
         // frame the same number of refreshes, its own image and evenly spaced in-betweens. At 94% a 120 Hz display got
         // 112.8 images a second - 105-113 fps, a repeated image every 16 refreshes: judder that read as ghosting.
-        double whole = lround(hz / 60.0), cap = whole >= 2 && fabs(hz / 60.0 - whole) < 0.02 ? hz : hz * 0.94;
+        static double capf = -1;  // LARECOMP_INTERP_RATE_CAP=<fraction> (research): the cap for other rates (default 0.94)
+        if (capf < 0) capf = getenv("LARECOMP_INTERP_RATE_CAP") ? atof(getenv("LARECOMP_INTERP_RATE_CAP")) : 0.94;
+        // Other rates also stay at 2.25 images a game frame at most (135 a second): frames of three images every
+        // other frame or more held the game at 54-59 fps (165 Hz, a 155 grid); 135 on 144 Hz holds 60.
+        double whole = lround(hz / 60.0), cap = whole >= 2 && fabs(hz / 60.0 - whole) < 0.02 ? hz : fmin(hz * capf, 135);
         double rate = fmin(g_settings.fps_max > 60 ? g_settings.fps_max : hz, cap), step = 60.0 / rate;
+        bool w = cap == hz && fabs(rate / 60.0 - lround(rate / 60.0)) < 0.02;
+        if (w != ip_whole) LOG("[interp] %.0f images a second on %.2f Hz: spacing on the %s thread\n", rate, hz, w ? "render" : "recorder");
+        ip_whole = w;
         static double next = 1;  // (the next grid point, in game frames after the previous frame's)
         if (next > 1 + step || next <= 0) next = 1;  // (a rate change)
         mids = 0;

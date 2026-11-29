@@ -77,6 +77,7 @@ static std::atomic<bool> g_open{false};
 static std::atomic<bool> g_text_busy{false};  // a text field / the on-screen keyboard has the keys (render thread: ui_text_busy)
 static std::atomic<bool> g_text_typed{false};  // an ImGui text field has the focus: the system keyboard follows (phones)
 static std::atomic<bool> g_want_fullscreen_apply{false};
+extern "C" void vk_fullscreen_mode(SDL_Window *w);  // (vulkan/device.c: fullscreen at the FPS target's display rate)
 
 struct QEvent {
     enum { KEY, ANALOG, MOUSE_POS, MOUSE_BUTTON, WHEEL, FINGER, TEXT, RELEASE_ALL } kind;
@@ -452,6 +453,9 @@ void menu_apply_window_requests(void *win) {
 #ifdef __ANDROID__
         SDL_SetWindowFullscreen(w, true);  // (always: there is no window to go back to)
 #else
+#ifndef __APPLE__
+        if (g_settings.fullscreen) vk_fullscreen_mode(w);
+#endif
         SDL_SetWindowFullscreen(w, g_settings.fullscreen);
 #endif
     }
@@ -821,7 +825,8 @@ static void tab_display(void) {
             if (opt_choice("FPS target", &ki, kfps, 7, 1,
                            "The game's frame rate. 30 is the original's. Above 60, extra images are drawn between the "
                            "game's frames, up to your display's refresh rate. Some visual glitches are possible."))
-                g_settings.fps_target = ki ? FPS_TARGET_60 : FPS_TARGET_30, g_settings.fps_max = ki >= 2 ? krate[ki] : 0;
+                g_settings.fps_target = ki ? FPS_TARGET_60 : FPS_TARGET_30, g_settings.fps_max = ki >= 2 ? krate[ki] : 0,
+                g_want_fullscreen_apply = true;  // (fullscreen's display rate follows the target: vk_fullscreen_mode)
         } else {
         if (!dyn) opt_disable_next(), opt_needs_next("Dynamic resolution");
         if (opt_choice("FPS target", &fi, fps, 3, 2,

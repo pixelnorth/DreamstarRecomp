@@ -1898,6 +1898,29 @@ static void ip_present_mid(TexBackend *b) {  // an in-between in b (the game's i
     }
     vk_ip_mid = false;
 }
+// Fullscreen's display mode (before SDL_SetWindowFullscreen: here and menu.mm). Kirby's FPS target 120 / 180 / 240 on a
+// display whose rate isn't a multiple of it (165 Hz: 120 images held 1, 2 or 3 refreshes - the grass flickered) gets
+// the display's mode at that rate, at the desktop's size: every image one refresh (measured at 120 Hz: 230 of 240).
+// No such mode, another target, or a window: the desktop's mode (NULL: borderless).
+void vk_fullscreen_mode(SDL_Window *w) {
+    SDL_DisplayID did = SDL_GetDisplayForWindow(w);
+    const SDL_DisplayMode *desk = did ? SDL_GetDesktopDisplayMode(did) : NULL;
+    int t = game_is_kirby() ? g_settings.fps_max : 0, n = 0;
+    SDL_DisplayMode **m = NULL, *pick = NULL;
+    if (desk && t >= 120 && t % 60 == 0 && desk->refresh_rate > 0 &&
+        fabs(desk->refresh_rate / t - lround(desk->refresh_rate / t)) > 0.02 && (m = SDL_GetFullscreenDisplayModes(did, &n)))
+        for (int i = 0; i < n; i++)
+            if (m[i]->w == desk->w && m[i]->h == desk->h && fabs(m[i]->refresh_rate - t) < 0.5 &&
+                (!pick || fabs(m[i]->refresh_rate - t) < fabs(pick->refresh_rate - t)))
+                pick = m[i];
+    static double said = -1;
+    if ((pick ? pick->refresh_rate : 0) != said) {
+        said = pick ? pick->refresh_rate : 0;
+        if (pick) LOG("[vk] fullscreen: %dx%d at %.2f Hz for the FPS target %d (the desktop: %.2f Hz)\n", pick->w, pick->h, pick->refresh_rate, t, desk->refresh_rate);
+    }
+    SDL_SetWindowFullscreenMode(w, pick);
+    SDL_free(m);
+}
 double vk_display_hz(void) {  // (the window's display, SDL: record.c present_times)
     SDL_DisplayID did = SDL_GetDisplayForWindow(window);
     const SDL_DisplayMode *dm = did ? SDL_GetCurrentDisplayMode(did) : NULL;
@@ -2429,7 +2452,7 @@ void ui_window_init(void) {
 #ifdef __ANDROID__
     SDL_SetWindowFullscreen(window, true);  // (always: there is no window to go back to)
 #else
-    if (g_settings.fullscreen && !getenv("LARECOMP_WINDOW") && !getenv("LARECOMP_HIDDEN")) SDL_SetWindowFullscreen(window, true);
+    if (g_settings.fullscreen && !getenv("LARECOMP_WINDOW") && !getenv("LARECOMP_HIDDEN")) vk_fullscreen_mode(window), SDL_SetWindowFullscreen(window, true);
 #endif
     create_instance();
     if (!SDL_Vulkan_CreateSurface(window, g_vk.inst, NULL, &g_vk.surface)) FATAL("SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());

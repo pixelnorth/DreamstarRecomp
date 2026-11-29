@@ -1926,6 +1926,17 @@ double vk_display_hz(void) {  // (the window's display, SDL: record.c present_ti
     const SDL_DisplayMode *dm = did ? SDL_GetCurrentDisplayMode(did) : NULL;
     return dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60;
 }
+// Kirby: the images between the game's frames are its own image again, not replays. The game reads its camera from
+// global memory (live, never logged), so a replay moved Kirby, the enemies and the lighting's uniforms half-way while
+// the scenery stayed at the game frame: the shadows and lights slid over the ground and flickered at 120 fps, and
+// Kirby ghosted against the scenery (players' reports; measured: an in-between at t = 0 had the current frame's
+// scenery). Repeated, the images keep the FPS target's even cadence with no artifact, at the game's own motion.
+// LARECOMP_INTERP_DUP=0|1 overrides (0: the replays, research).
+static bool ip_dup(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("LARECOMP_INTERP_DUP"); on = e ? atoi(e) != 0 : game_is_kirby(); }
+    return on;
+}
 static int ip_mids(TexBackend *b, uint64_t frame) {  // (the in-betweens shown)
     static uint64_t prev_ns;
     static double interval_ns;  // (smoothed: the game's frame interval)
@@ -2028,6 +2039,13 @@ static int ip_mids(TexBackend *b, uint64_t frame) {  // (the in-betweens shown)
     // The GPU's time goes to the game's frames first (as on Metal): in-betweens only in what a game frame leaves of its
     // interval (interp.c interp_gpu_allowed; the in-betweens' submissions aren't counted in the game's time, exec.c).
     // Fewer than the refresh rate wants: evenly spaced, each shown longer.
+    if (ip_dup()) {  // (Kirby: the frame's own image again at each grid point - see ip_dup)
+        ip_hz = hz;
+        bool skip = ip_skip_own;
+        for (int m = 1; m <= mids; m++) ip_present_mid(b);
+        ip_skip_own = skip;
+        return mids;
+    }
     int allowed = interp_gpu_allowed(mids, interval_ns / 1e6);
     for (int m = allowed; m < mids; m++) interp_note_no_gpu();
     if (allowed < 1) { ip_not_made[IP_NO_GPU]++; ip_hz = 0; ip_skip_own = false; return 0; }
@@ -2087,9 +2105,9 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
                 ip_presents = ip_gaps = ip_overslept = 0, ip_gap_max = 0;
                 memset(ip_not_made, 0, sizeof ip_not_made);
             }
-            bool blend = interp_frame_end(want != INTERP_OFF);
+            bool blend = interp_frame_end(want != INTERP_OFF && !ip_dup());  // (repeated images: nothing to log)
             if (want == INTERP_ON) {
-                if (blend) interp_note_images(ip_mids(b, frame));
+                if (blend || ip_dup()) interp_note_images(ip_mids(b, frame));
                 else ip_not_made[IP_NO_BLEND]++, interp_note_images(0);
             }
             interp_frame_rotate();

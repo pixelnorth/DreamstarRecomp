@@ -22,7 +22,7 @@ static const GameAddrs ga_v1_0_1 = {
 #include "game_addresses/patches_v1_0_1.h"
 #include "game_addresses/runtime_v1_0_1.h"
 };
-static const GameAddrs ga_kirby_1_0_0;  // (all 0: no Zelda addresses)
+static const GameAddrs ga_kirby_1_0_0, ga_kirby_4_0_0;  // (all 0: no Zelda addresses)
 #undef GA_ADDR
 
 static const GameVersion versions[] = {
@@ -153,6 +153,11 @@ bool game_version_select(const char *game_dir, char *why, size_t why_size) {
 
 const GameVersion *game_version(void) { return g_version; }
 bool game_is_kirby(void) { return g_version && !strncmp(g_version->key, "kirby", 5); }
+// Kirby's data addresses in main (the game's own), each found by the code that reads it
+const KirbyAddrs *kirby_addrs(void) {
+    static const KirbyAddrs v1_0_0 = {0x700039a48cull, 0x700039a650ull}, v4_0_0 = {0x70003b5ac8ull, 0x70003b5c8cull};
+    return g_version && !strcmp(g_version->key, "kirby_4_0_0") ? &v4_0_0 : &v1_0_0;
+}
 
 uint64_t game_romfs_bytes(const GameVersion *v) {
     if (!v) return 0;

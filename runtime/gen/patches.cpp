@@ -552,20 +552,22 @@ PatchSet build_patches(const std::string &version_key) {
     PatchSet ps;
     auto &P = ps.patches;
     auto set = [&](uint64_t a, PatchFn f) { P[a] = f; };
-    if (version_key == "kirby_1_0_0") {
+    if (version_key.rfind("kirby_", 0) == 0) {
+        const bool v4 = version_key == "kirby_4_0_0";  // (4.0.0's main: the same code, moved)
         // Kirby's camera aspect getter (0x7000184ca0, the float kirby_wide_frame widens): the cameras that read it
         // widen with the window; the world map's camera doesn't and came out stretched on ultrawide (player report
         // 2026-11-27). The runtime notes each read and shows frames without a recent one in a 16:9 box.
-        P[0x7000184ca4ull] = [](Module &m, uint64_t a) -> std::string {
+        P[v4 ? 0x700018dc1cull : 0x7000184ca4ull] = [](Module &m, uint64_t a) -> std::string {
             uint32_t w = m.image_word(a);
-            check(w == 0xbd465100u, a, w);  // ldr s0, [x8, #0x650]
+            check((w & 0xffc003ffu) == 0xbd400100u, a, w);  // ldr s0, [x8, #off] (1.0.0: #0x650)
+            std::string off = std::to_string(((w >> 10) & 0xfff) * 4);
             return cat("{ extern void rt_kirby_aspect_read(void); rt_kirby_aspect_read(); } ",
-                       "c->v[0] = 0; c->v[0] = LD32(c->x[8] + 0x650);  /* ", ax(a), ": ldr s0, [x8, #0x650] */");
+                       "c->v[0] = 0; c->v[0] = LD32(c->x[8] + ", off, ");  /* ", ax(a), ": ldr s0, [x8, #", off, "] */");
         };
         // The pause script's setIsPause (Cmn.Pause.Proxy): the step that sets it draws the pause layout before its
         // opening animation hides it, a frame the 30 fps mode never shows (two steps a frame) - at 60 a flash
         // (player report 2026-11-28). The runtime presents the previous frame again in its place (pace.c).
-        P[0x70000adf84ull] = [](Module &m, uint64_t a) -> std::string {
+        P[v4 ? 0x70000afc04ull : 0x70000adf84ull] = [](Module &m, uint64_t a) -> std::string {
             uint32_t w = m.image_word(a);
             check(w == 0x3900e128u, a, w);  // strb w8, [x9, #0x38]
             return cat("{ extern void rt_kirby_pause_set(int); rt_kirby_pause_set((int)(c->x[8] & 0xff)); } ",

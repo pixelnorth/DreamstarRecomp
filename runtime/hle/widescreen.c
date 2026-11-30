@@ -159,7 +159,7 @@ static bool level_is_interior(void) {
 // levels, the world map and cutscenes): widened with the window each frame (pace.c kirby_fps's per-frame hook).
 void kirby_wide_frame(void) {
     g_kirby_frames++;
-    *(float *)(uintptr_t)0x700039a650ull = 16.0f / 9.0f * g_wide;
+    *(float *)(uintptr_t)kirby_addrs()->aspect = 16.0f / 9.0f * g_wide;
 }
 // (runtime/gen/patches.cpp) Kirby's cameras that widen read the aspect getter each frame; the world map's camera
 // doesn't (its view stretched on ultrawide, player report 2026-11-27): without a read for a while, the render keeps

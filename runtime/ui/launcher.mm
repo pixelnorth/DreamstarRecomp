@@ -2466,7 +2466,7 @@ static std::string kirby_why(const std::string &root) {
     static std::string logged;  // (the start screen asks every frame)
     if (logged != hex) logged = hex, fprintf(stderr, "[launcher] game files: unsupported build ID %s\n", hex);
     return "This copy is another version of the game (build ID " + std::string(hex, 16) +
-           "). Dreamstar Recomp needs Kirby Star Allies 1.0.0: the base game alone, without its update.";
+           "). Dreamstar Recomp needs Kirby Star Allies 1.0.0 (the base game alone) or 4.0.0 (with the 4.0.0 update merged in).";
 }
 static std::atomic<int> g_kirby_build{0};  // 0 idle, 1 building, 2 done, 3 failed
 static void *kirby_build_thread(void *) {

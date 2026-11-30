@@ -53,6 +53,9 @@ bool game_version_select(const char *game_dir, char *why, size_t why_size);
 const GameVersion *game_version(void);
 // Kirby Star Allies (its version key kirby_*): the Zelda features and their GA() addresses (all 0) are off.
 bool game_is_kirby(void);
+// Kirby: its frame-step table {1, 2, 3, 4} and its 16:9 camera aspect float, in the selected version's main
+typedef struct { uint64_t frame_table, aspect; } KirbyAddrs;
+const KirbyAddrs *kirby_addrs(void);
 // The bytes of all the game's RomFS files in version v, summed (0: unknown). A copy with every file there but another
 // total has a damaged or changed file (issue #391). Only the totals ship.
 uint64_t game_romfs_bytes(const GameVersion *v);

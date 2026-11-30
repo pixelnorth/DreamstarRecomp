@@ -332,7 +332,7 @@ static void kirby_fps(void) {
 #ifndef PACE_TEST
     if (!game_is_kirby()) return;
     static const uint32_t orig[4] = {1, 2, 3, 4}, fast[4] = {1, 1, 1, 1};
-    uint32_t *t = (uint32_t *)(uintptr_t)0x700039a48cull;
+    uint32_t *t = (uint32_t *)(uintptr_t)kirby_addrs()->frame_table;
     const uint32_t *want = g_settings.fps_target == FPS_TARGET_30 ? orig : fast;  // (the setting itself: not Dynamic resolution's)
     if (memcmp(t, want, sizeof orig)) memcpy(t, want, sizeof orig);
     extern void kirby_wide_frame(void);  // (runtime/hle/widescreen.c: the camera's aspect)
